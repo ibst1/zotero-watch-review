@@ -112,7 +112,12 @@
   .abstract.clamped { display: -webkit-box; -webkit-line-clamp: 8; -webkit-box-orient: vertical; overflow: hidden; }
   .linkish { background: none; border: 0; color: var(--accent); padding: 4px 0; cursor: pointer; font-size: 14px; }
   .links { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; margin-top: 10px; font-size: 14px; }
-  .links .oa { background: var(--keep); color: #fff; border-radius: 999px; padding: 7px 14px; font-weight: 600; text-decoration: none; }
+  .fulltext, .organised { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; font-size: 14px; margin-top: 10px; }
+  .row .fulltext, .row .organised { font-size: 13px; margin-top: 6px; }
+  .fulltext .has { color: var(--keep); font-weight: 600; }
+  .fulltext .maybe, .organised { color: var(--muted); }
+  .organised b { font-weight: 600; } .fulltext b { font-weight: 600; color: var(--muted); }
+  .organised .coll { background: var(--chip); color: var(--text); border-radius: 6px; padding: 1px 7px; }
   .progress { color: var(--muted); font-size: 13px; text-align: center; margin: 10px 0 0; }
   .actions { position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; background: var(--bg); border-top: 1px solid var(--line);
     padding: 10px 12px calc(env(safe-area-inset-bottom) + 10px); display: grid; grid-template-columns: auto 1fr 1fr 1fr auto; gap: 8px; }
@@ -266,11 +271,13 @@
   <label class="field">Reading tags <span class="hint">(comma between)</span>
     <input id="set-reading" autocomplete="off" spellcheck="false" placeholder="to-read">
   </label>
-  <label class="field">Library link for full text <span class="hint">(optional)</span>
-    <input id="set-library" autocomplete="off" spellcheck="false" placeholder="https://ludwig.lub.lu.se/login?qurl=%u">
+  <label class="field">Libraries for full text <span class="hint">(optional, one per line: Name | address)</span>
+    <textarea id="set-libraries" rows="3" autocomplete="off" spellcheck="false" placeholder="My library | https://proxy.example.edu/login?qurl=%u"></textarea>
   </label>
-  <p class="hint">Your library’s proxy address (EZproxy and the like) with %u where the article’s address goes. Each item then
-    has a link “Full text via library” – the publisher’s page through your library’s subscriptions (you log in there).</p>
+  <div class="row-buttons" id="library-presets"></div>
+  <p class="hint">Each item then has links that open it through these libraries’ subscriptions (you log in there). In the address
+    %u stands for the article’s address and %d for its DOI. LibKey (libkey.io) asks for your library the first time, and
+    then shows whether it has the article.</p>
   <h4>Sources</h4>
   <p class="hint">Searches and feeds whose new items are put in the collection when the app opens (every
     6 hours) – nothing already in your library or its trash. They are kept in a Zotero note, so all your
@@ -331,6 +338,12 @@ const API = (() => {
 // the settings: the collection gone through and the reading tags (and a feed proxy). A browser set up before there
 // were settings goes through Partitur's "Bevakning", with its reading tags.
 const PARTITUR_READING = ["to-read", "to-skim", "to-read-methods", "to-read-background", "to-review"];
+// the libraries whose subscriptions may open an article: [{name, url}] (before there could be several: one, libraryLink)
+function savedLibraries(saved) {
+  if (saved && Array.isArray(saved.libraries)) return saved.libraries.filter(l => l && l.name && /^https?:\/\//.test(l.url));
+  return saved && saved.libraryLink ? [namedLibrary(saved.libraryLink)] : [];
+}
+function namedLibrary(url) { return { name: /\blub\.lu\.se\b/.test(url) ? "Lund University" : "Library", url }; }
 const cfg = (() => {
   let saved = null;
   try { saved = JSON.parse(store.get("config") || "null"); } catch (e) {}
@@ -339,22 +352,24 @@ const cfg = (() => {
   return { queue: (own && saved.queue) || (partitur ? "Bevakning" : "To review"),
            readingTags: (own && saved.readingTags && saved.readingTags.length && saved.readingTags)
                         || (partitur ? PARTITUR_READING : ["to-read"]),
-           feedProxy: (saved && saved.feedProxy) || "", libraryLink: (saved && saved.libraryLink) || "" };
+           feedProxy: (saved && saved.feedProxy) || "", libraries: savedLibraries(saved) };
 })();
 // a library login address (…login?qurl=%u) set as the feed proxy before there was a place for it: it is a library link
-if (/%u|login\?(q)?url=/i.test(cfg.feedProxy) && !cfg.libraryLink) {
-  cfg.libraryLink = cfg.feedProxy;
+if (/%u|login\?(q)?url=/i.test(cfg.feedProxy) && !cfg.libraries.length) {
+  cfg.libraries = [namedLibrary(cfg.feedProxy)];
   cfg.feedProxy = "";
   store.set("config", JSON.stringify(cfg));
 }
 
-// the publisher's page for an item through the library's proxy, or ""
-function libraryUrl(d) {
-  if (!cfg.libraryLink) return "";
-  const target = d.DOI ? `https://doi.org/${d.DOI}` : d.url || "";
-  if (!target) return "";
-  return cfg.libraryLink.includes("%u") ? cfg.libraryLink.replace("%u", encodeURIComponent(target))
-                                         : cfg.libraryLink + encodeURIComponent(target);
+// the item's DOI, bare and in lower case, or ""
+const doiOf = d => (d.DOI || "").trim().replace(/^(https?:\/\/(dx\.)?doi\.org\/|doi:\s*)/i, "").toLowerCase();
+
+// an item's address at a library: %u is the article's address, %d its DOI (without either the address goes last); or ""
+function libraryUrl(library, d) {
+  const doi = doiOf(d), target = doi ? `https://doi.org/${doi}` : d.url || "";
+  if (!target || (library.url.includes("%d") && !doi)) return "";
+  if (!/%[ud]/.test(library.url)) return library.url + encodeURIComponent(target);
+  return library.url.replace("%u", () => encodeURIComponent(target)).replace("%d", () => encodeURI(doi));
 }
 
 const state = {
@@ -363,7 +378,7 @@ const state = {
   watch: [],            // [{key, top, topName, label}] – the collections gone through (top: the parent, or null)
   queue: [],            // items to go through, oldest first
   field: store.get("field") || "all",
-  index: 0, notes: new Map(), myNotes: new Map(), busy: false, openAccess: new Map(), related: new Map(),
+  index: 0, notes: new Map(), myNotes: new Map(), busy: false, files: new Map(), openAccess: new Map(), noAnswer: new Set(), related: new Map(),
   history: [],          // [{label, items, revert}] – every change this session, the newest last (Undo takes them back)
   view: store.get("view") || (matchMedia("(min-width: 900px)").matches ? "list" : "cards"), // a list on a big screen
   selected: new Set(),  // the list's ticked items (keys)
@@ -717,6 +732,7 @@ async function load(skipSources) {
     state.projects = await projectList();
     state.index = Math.max(0, visible().findIndex(i => i.key === showing));
     render();
+    checkFullText(state.queue);
     if (!skipSources) checkSourcesInBackground();
   } catch (e) {
     setMain(`<div class="notice error">${esc(e.message)}</div>`);
@@ -763,23 +779,106 @@ const projectName = label => label.replace(/^[A-Z]\s*[–-]\s*/, "");
 const projectVault = label => label.slice(0, 1);
 const itemProjects = d => (d.tags || []).map(t => t.tag).filter(t => t.toLowerCase().startsWith(PROJECT_TAG)).map(t => t.slice(PROJECT_TAG.length).trim());
 
-// a free full text of the item, by its DOI: {url, pdf} or null
-async function openAccess(item) {
-  const doi = (item.data.DOI || "").trim();
-  if (!doi) return null;
-  if (state.openAccess.has(item.key)) return state.openAccess.get(item.key);
-  let found = null;
-  try {
-    const res = await fetch(`${OPENALEX}/works/doi:${encodeURI(doi)}?select=open_access,best_oa_location`);
-    if (res.ok) {
-      const w = await res.json();
-      const best = w.best_oa_location || {};
-      const url = best.pdf_url || (w.open_access || {}).oa_url || best.landing_page_url;
-      if ((w.open_access || {}).is_oa && url) found = { url, pdf: !!best.pdf_url };
-    }
-  } catch (e) { /* none found: no button */ }
-  state.openAccess.set(item.key, found);
-  return found;
+// ---------------------------------------------------------------- is there a full text, and from where
+
+// Free versions by DOI, many items per question: OpenAlex, then Europe PMC for those it didn't find.
+// state.openAccess: item key -> {url, pdf, where}, or null when the sources answered and know of none (no entry: not known)
+const FREE_PREPRINTS = /^10\.(1101|64898|48550)\//; // bioRxiv, medRxiv, arXiv: always free to read
+async function checkFullText(items) {
+  let todo = items.filter(i => doiOf(i.data) && !state.openAccess.has(i.key));
+  const chunks = (list, n) => Array.from({ length: Math.ceil(list.length / n) }, (_, i) => list.slice(i * n, i * n + n));
+  const done = (item, found) => { state.openAccess.set(item.key, found); drawFullText(item); };
+  const answered = new Set();
+  for (const group of chunks(todo, 50)) {
+    try {
+      // a comma or | in a DOI would split the filter: such an item is left to Europe PMC
+      const dois = group.map(i => doiOf(i.data)).filter(doi => !/[,|]/.test(doi));
+      if (!dois.length) continue;
+      const res = await getJSON(ext(`${OPENALEX}/works?filter=doi:${dois.map(encodeURIComponent).join("|")}`
+                                    + "&per_page=100&select=doi,open_access,best_oa_location"));
+      const works = new Map(res.results.map(w => [doiOf({ DOI: w.doi }), w]));
+      for (const item of group) {
+        if (!dois.includes(doiOf(item.data))) continue;
+        answered.add(item.key);
+        const w = works.get(doiOf(item.data)) || {}, best = w.best_oa_location || {}, oa = w.open_access || {};
+        const url = best.pdf_url || oa.oa_url || best.landing_page_url;
+        if (oa.is_oa && /^https?:\/\//.test(url || "")) done(item, { url, pdf: !!best.pdf_url, where: (best.source || {}).display_name || "" });
+      }
+    } catch (e) { /* no answer: Europe PMC may still know */ }
+  }
+  todo = todo.filter(i => !state.openAccess.has(i.key));
+  for (const group of chunks(todo, 25)) {
+    try {
+      const query = group.map(i => `DOI:"${doiOf(i.data).replace(/"/g, "")}"`).join(" OR ");
+      const res = await getJSON(ext("https://www.ebi.ac.uk/europepmc/webservices/rest/search?format=json&resultType=lite&pageSize=100&query="
+                                    + encodeURIComponent(query)));
+      for (const r of res.resultList.result) {
+        const item = r.pmcid && r.inEPMC === "Y" && group.find(i => doiOf(i.data) === (r.doi || "").toLowerCase());
+        if (item) done(item, { url: `https://europepmc.org/articles/${r.pmcid}`, pdf: false, where: "Europe PMC" });
+      }
+    } catch (e) { /* no answer */ }
+  }
+  for (const item of todo) {
+    if (state.openAccess.has(item.key)) continue;
+    const doi = doiOf(item.data);
+    if (FREE_PREPRINTS.test(doi)) done(item, { url: `https://doi.org/${doi}`, pdf: false, where: "preprint" });
+    else if (answered.has(item.key)) done(item, null);
+    else { state.noAnswer.add(item.key); drawFullText(item); }
+  }
+}
+
+// what is known: ✓ for a full text that is there (in Zotero, or free), and apart from it the libraries, whose links
+// may open it – whether they subscribe can't be seen from here
+function fullTextHTML(item) {
+  const d = item.data, out = [], files = state.files.get(item.key) || [];
+  if (files.length) {
+    const text = files.some(f => f.stored) ? "✓ PDF in Zotero" : "✓ PDF linked in Zotero, on your computer";
+    out.push(mouse.matches ? `<a class="has" href="zotero://open-pdf/library/items/${esc(files[0].key)}">${text}</a>` : `<span class="has">${text}</span>`);
+  }
+  const oa = state.openAccess.get(item.key);
+  if (oa) {
+    out.push(`<a class="has" href="${esc(oa.url)}" target="_blank" rel="noopener">✓ ${oa.pdf ? "Free PDF" : "Free full text"}${oa.where ? ` · ${esc(oa.where)}` : ""}</a>`);
+  } else if (!files.length) {
+    out.push(`<span class="hint">${!doiOf(d) ? "no DOI to look for a free version by" : oa === null ? "no free version found"
+              : state.noAnswer.has(item.key) ? "couldn’t look for a free version now" : "looking for a free version…"}</span>`);
+  }
+  const libraries = cfg.libraries.map(l => ({ name: l.name, url: libraryUrl(l, d) })).filter(l => l.url);
+  if (libraries.length) {
+    out.push(`<span class="maybe" title="Opens if the library subscribes – that can’t be seen from here">May open via ${libraries.map(l =>
+      `<a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.name)}</a>`).join(" · ")}</span>`);
+  }
+  return `<b>Full text</b> ${out.join(" ")}`;
+}
+function drawFullText(item) {
+  const box = document.querySelector(`[data-fulltext="${item.key}"]`);
+  if (box) box.innerHTML = fullTextHTML(item);
+}
+
+// ---------------------------------------------------------------- where the item is in Zotero
+
+// "F – Research / Genetics / Wilms tumour"
+function collectionPath(key) {
+  const names = [], seen = new Set();
+  for (let c; key && !seen.has(key) && (c = state.collections.find(x => x.key === key)); key = c.parentCollection) {
+    seen.add(key);
+    names.unshift(c.name);
+  }
+  return names.join(" / ");
+}
+const collectionPaths = keys => (keys || []).map(collectionPath).filter(Boolean);
+
+// its collections now and after Read or Keep, its tags and its projects. With Partitur (it keeps the list of projects)
+// an item in a collection that has subcollections is then sorted into one of them
+function organisedHTML(item) {
+  const d = item.data, list = paths => paths.map(p => `<span class="coll">${esc(p)}</span>`).join(" ");
+  const after = collectionPaths(moveFields(item, d, null).collections);
+  const tags = (d.tags || []).map(t => t.tag).filter(t => !t.toLowerCase().startsWith(PROJECT_TAG));
+  const projects = itemProjects(d), queues = state.watch.map(w => w.key);
+  const sorted = state.projects && item.watch.top && state.collections.some(c => c.parentCollection === item.watch.top && !queues.includes(c.key));
+  return `<b>In Zotero</b> ${list(collectionPaths(d.collections))}
+    <span class="after">after Read or Keep: ${after.length ? list(after) : "in no collection"}${sorted ? ", then sorted by Partitur into a subcollection" : ""}</span>
+    ${tags.length ? `<span>Tags: ${esc(tags.join(", "))}</span>` : ""}
+    ${projects.length ? `<span>Project: ${esc(projects.map(projectName).join(", "))}</span>` : ""}`;
 }
 
 // what the library already has: the same work (by title), or works by the same first authors
@@ -800,7 +899,7 @@ async function related(item) {
     seen.add(r.key);
     out.push({ key: r.key, title: x.title, year: (x.date || "").match(/\d{4}/)?.[0] || "",
                who: (x.creators || []).map(c => c.lastName || c.name).filter(Boolean).slice(0, 2).join(", "),
-               same: normTitle(x.title) === normTitle(d.title) });
+               same: normTitle(x.title) === normTitle(d.title), where: collectionPaths(x.collections) });
   }
   out.sort((a, b) => b.same - a.same);
   state.related.set(item.key, out);
@@ -815,6 +914,8 @@ async function whyNote(item) {
   const note = kids.find(d => tagged(d, NOTE_TAG));
   const html = note ? note.note : "";
   state.notes.set(item.key, html);
+  state.files.set(item.key, kids.filter(d => d.itemType === "attachment" && d.contentType === "application/pdf" && !d.deleted)
+    .map(d => ({ key: d.key, stored: d.linkMode !== "linked_file" })).sort((a, b) => b.stored - a.stored));
   state.myNotes.set(item.key, kids.filter(d => tagged(d, MY_NOTE_TAG)).map(d => ({ key: d.key, version: d.version, note: d.note })));
   return html;
 }
@@ -931,6 +1032,7 @@ function render() {
       <h2>${esc(d.title)}</h2>
       ${authors(d) ? `<p class="authors">${esc(authors(d))}</p>` : ""}
       ${source ? `<p class="source">${esc(source)}</p>` : ""}
+      <div class="fulltext" data-fulltext="${item.key}">${fullTextHTML(item)}</div>
       <div class="why" id="why" hidden></div>
       <div class="related" id="related" hidden></div>
       <div class="projects">${itemProjects(d).map(l => `<span class="ptag">${esc(projectName(l))}<button data-unproject="${esc(l)}" aria-label="Remove from ${esc(projectName(l))}">×</button></span>`).join("")}
@@ -939,10 +1041,10 @@ function render() {
       <div class="mynotes" id="mynotes"></div>
       ${d.abstractNote ? `<div class="abstract clamped" id="abstract">${esc(d.abstractNote)}</div>
         <button class="linkish" id="more" data-shortcut="a" title="Show all (a)" hidden>Show all<kbd>a</kbd></button>` : `<p class="hint">No abstract.</p>`}
+      <div class="organised">${organisedHTML(item)}</div>
       <div class="links" id="links">
         ${doi ? `<a href="${esc(doi)}" target="_blank" rel="noopener">DOI</a>` : ""}
         ${link ? `<a href="${esc(link)}" target="_blank" rel="noopener">Web page</a>` : ""}
-        ${libraryUrl(d) ? `<a href="${esc(libraryUrl(d))}" target="_blank" rel="noopener">Full text via library</a>` : ""}
         <a href="https://www.google.com/search?q=${encodeURIComponent(d.title || "")}" target="_blank" rel="noopener">Search</a>
       </div>
     </article>
@@ -967,16 +1069,10 @@ function render() {
     const box = document.getElementById("related");
     if (!box || current() !== item || !list.length) return;
     const same = list.filter(r => r.same), rest = list.filter(r => !r.same);
-    const row = r => `<li>${esc(r.title)}${r.who || r.year ? ` <span class="hint">– ${esc([r.who, r.year].filter(Boolean).join(" "))}</span>` : ""}</li>`;
+    const row = r => `<li>${esc(r.title)}${r.who || r.year ? ` <span class="hint">– ${esc([r.who, r.year].filter(Boolean).join(" "))}</span>` : ""}${r.where.length ? ` <span class="hint">(in ${esc(r.where.join("; "))})</span>` : ""}</li>`;
     box.innerHTML = (same.length ? `<p class="dup">Already in your library</p><ul>${same.map(row).join("")}</ul>` : "")
       + (rest.length ? `<details><summary>${rest.length} related in your library</summary><ul>${rest.slice(0, 8).map(row).join("")}</ul></details>` : "");
     box.hidden = false;
-  });
-  openAccess(item).then(oa => {
-    const links = document.getElementById("links");
-    if (!oa || !links || current() !== item) return;
-    links.insertAdjacentHTML("afterbegin",
-      `<a class="oa" href="${esc(oa.url)}" target="_blank" rel="noopener">${oa.pdf ? "Open PDF" : "Free full text"}</a>`);
   });
   whyNote(item).then(html => {
     const box = document.getElementById("why");
@@ -1011,8 +1107,9 @@ function renderList(list) {
           <h3>${esc(d.title)}</h3>
           <div class="rmeta"><span class="badge">${esc(item.watch.label)}</span>${rel[relevance(item)]}
             ${authors(d) ? `<span>${esc(authors(d))}</span>` : ""}${source ? `<span>${esc(source)}</span>` : ""}
-            ${doi ? `<a href="${esc(doi)}" target="_blank" rel="noopener">${d.DOI ? "DOI" : "Web page"}</a>` : ""}
-            ${libraryUrl(d) ? `<a href="${esc(libraryUrl(d))}" target="_blank" rel="noopener">Full text via library</a>` : ""}</div>
+            ${doi ? `<a href="${esc(doi)}" target="_blank" rel="noopener">${d.DOI ? "DOI" : "Web page"}</a>` : ""}</div>
+          <div class="fulltext" data-fulltext="${item.key}">${fullTextHTML(item)}</div>
+          <div class="organised">${organisedHTML(item)}</div>
           ${whyText ? `<p class="rwhy">${esc(whyText)}</p>` : ""}
           ${d.abstractNote ? `<details><summary>Abstract</summary><div class="abstract">${esc(d.abstractNote)}</div></details>` : ""}
         </div>
@@ -1319,12 +1416,23 @@ function hideToast() { document.getElementById("toast").classList.remove("open")
 
 // ---------------------------------------------------------------- settings sheet
 
+// libraries to add with one tap
+const LIBRARY_PRESETS = [{ name: "Lund University", url: "https://ludwig.lub.lu.se/login?qurl=%u" },
+                         { name: "Region Skåne (LibKey)", url: "https://libkey.io/%d" }];
+
 function openSettings(first) {
   document.getElementById("set-key").value = state.key;
   document.getElementById("set-status").textContent = first ? "Add your Zotero API key to start." : "";
   document.getElementById("set-queue").value = cfg.queue;
   document.getElementById("set-reading").value = cfg.readingTags.join(", ");
-  document.getElementById("set-library").value = cfg.libraryLink || "";
+  const libraries = document.getElementById("set-libraries"), presets = document.getElementById("library-presets");
+  libraries.value = cfg.libraries.map(l => `${l.name} | ${l.url}`).join("\n");
+  presets.innerHTML = LIBRARY_PRESETS.map((l, n) => `<button data-preset="${n}">＋ ${esc(l.name)}</button>`).join("");
+  presets.onclick = e => {
+    const b = e.target.closest("[data-preset]"); if (!b) return;
+    const l = LIBRARY_PRESETS[Number(b.dataset.preset)];
+    if (!libraries.value.includes(l.url)) libraries.value = [libraries.value.trim(), `${l.name} | ${l.url}`].filter(Boolean).join("\n");
+  };
   document.getElementById("set-proxy").value = cfg.feedProxy || "";
   openSheet("sheet-settings");
   showSources();
@@ -1397,11 +1505,15 @@ async function saveSettings() {
   if (!key) { status.textContent = "Paste the key first."; return; }
   const v = id => document.getElementById(id).value.trim();
   const setup = { queue: v("set-queue") || "To review", readingTags: v("set-reading").split(",").map(t => t.trim()).filter(Boolean),
-                  feedProxy: v("set-proxy"), libraryLink: v("set-library") };
+                  feedProxy: v("set-proxy"), libraries: [] };
   if (!setup.readingTags.length) setup.readingTags = ["to-read"];
-  if (setup.libraryLink && !/^https?:\/\//.test(setup.libraryLink)) { status.textContent = "The library link starts with https://"; return; }
+  for (const line of v("set-libraries").split("\n").map(l => l.trim()).filter(Boolean)) {
+    const [, name, url] = /^(?:(.*?)\s*\|\s*)?(https?:\/\/\S+)$/.exec(line) || [];
+    if (!url) { status.textContent = `A library is written “Name | https://…” – not “${line}”.`; return; }
+    setup.libraries.push(name ? { name, url } : namedLibrary(url));
+  }
   if (/%u|login\?(q)?url=/i.test(setup.feedProxy)) {
-    status.textContent = "That is a library login address – put it under “Library link for full text”, not as the feed proxy.";
+    status.textContent = "That is a library login address – put it under “Libraries for full text”, not as the feed proxy.";
     return;
   }
   status.textContent = "Checking…";
@@ -1451,7 +1563,7 @@ document.getElementById("note-save").onclick = () => saveNote(document.getElemen
 document.getElementById("note-text").onkeydown = e => {
   if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) saveNote(e.target.value);
 };
-document.getElementById("refresh").onclick = () => { state.notes.clear(); load(); };
+document.getElementById("refresh").onclick = () => { state.notes.clear(); state.openAccess.clear(); state.noAnswer.clear(); state.related.clear(); load(); };
 document.getElementById("open-settings").onclick = () => openSettings(false);
 document.getElementById("set-save").onclick = saveSettings;
 document.getElementById("src-add").onclick = addSource;

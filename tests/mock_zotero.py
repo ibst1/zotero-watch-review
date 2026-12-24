@@ -70,6 +70,9 @@ project_list = {"key": "PLST", "version": 5, "itemType": "note", "tags": [{"tag"
                 "note": "<h1>Partitur: aktiva projekt</h1>\n<ul>\n<li>F – 2601. Wilms tumour evolution</li>\n"
                         "<li>F – 2605. Metylering i barntumörer</li>\n<li>T – 2610. Artikel - Försyn, slump och mutation</li>\n"
                         "<li>M – Riktlinjer sarkom</li>\n</ul>"}
+# PDFs in Zotero: one stored, one only linked (on a computer)
+files = {k: {"key": f"PDF{k}", "itemType": "attachment", "parentItem": k, "contentType": "application/pdf", "linkMode": mode,
+             "title": "PDF", "tags": []} for k, mode in (("IT04", "imported_file"), ("IT07", "linked_file"))}
 own_notes = {}  # notes made in the app
 
 # the sources, as the app reads them (under /ext/<host>/…)
@@ -153,6 +156,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, {"esearchresult": {"idlist": ["111", "112"]}})
             if host == "eutils.ncbi.nlm.nih.gov" and path.endswith("efetch.fcgi"):
                 return self.raw(PUBMED_XML, "text/xml")
+            if host == "api.openalex.org":  # knows one item's free PDF, and that nothing else is free
+                return self.send(200, {"results": [
+                    {"doi": "https://doi.org/10.1038/s41586-020-2649-2", "open_access": {"is_oa": True, "oa_url": "https://example.org/a"},
+                     "best_oa_location": {"pdf_url": "https://example.org/a.pdf", "source": {"display_name": "Nature"}}}]})
+            if host == "www.ebi.ac.uk" and "DOI:" in q.get("query", [""])[0]:
+                return self.send(200, {"resultList": {"result": []}})
             if host == "www.ebi.ac.uk":
                 return self.send(200, EUROPEPMC)
             if host == "api.crossref.org":
@@ -170,7 +179,7 @@ class Handler(BaseHTTPRequestHandler):
                         and (tag is None or any(t["tag"] == tag for t in i["tags"]))]
                 return self.page([wrap(i) for i in sorted(rows, key=lambda i: i["dateAdded"])], q)
             if len(rest) == 3 and rest[0] == "items" and rest[2] == "children":
-                kids = ([notes[rest[1]]] if rest[1] in notes else []) + [n for n in own_notes.values()
+                kids = ([notes[rest[1]]] if rest[1] in notes else []) + ([files[rest[1]]] if rest[1] in files else []) + [n for n in own_notes.values()
                                                                          if n["parentItem"] == rest[1]]
                 return self.send(200, [wrap(n) for n in kids])
             if rest == ["items", "top"] and "q" in q:
