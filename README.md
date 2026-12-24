@@ -38,9 +38,12 @@ You see the title, authors, journal, date and abstract, and:
 
 - **Already in your library** / **related** – the same work (by title), or works by the same first authors that
   you already have (Zotero's quick search).
-- **Open PDF** – when OpenAlex knows a free full text for the DOI.
-- **Full text via library** – if you give your library's proxy address in Settings (EZproxy and the like, e.g.
-  `https://ludwig.lub.lu.se/login?qurl=%u`): the publisher's page through your library's subscriptions.
+- **Full text** – whether there is one, and from where. A ✓ means it is there: *PDF in Zotero* (already attached), or
+  *Free PDF* / *Free full text* with its source (found by DOI in OpenAlex, else Europe PMC; bioRxiv, medRxiv and arXiv
+  are always free). *May open via …* are links through your libraries, given in Settings: they open the article if the
+  library subscribes to it, which can't be seen from the app.
+- **In Zotero** – the collections the item is in now, where Read or Keep puts it, its tags and its projects. Works you
+  already have (above) show their collections too.
 - **✎ Note** – a short note (typed or dictated), saved as a child note of the item in Zotero.
 
 And you choose:
@@ -82,13 +85,15 @@ tomorrow, in a week or a date, then `r` or `2`–`9` the tag. **Reject:** `1`–
 ## Settings (⚙)
 
 - **Zotero API key** – zotero.org → Settings → Security → *Create new private key*, with **Allow library access**
-  and **Allow write access**. Kept in this browser only and sent only to `api.zotero.org` (OpenAlex gets only DOIs;
+  and **Allow write access**. Kept in this browser only and sent only to `api.zotero.org` (OpenAlex and Europe PMC get only DOIs;
   the sources get only your searches).
 - **Collection to go through** – *To review* unless you name another. Every collection with that name is a queue;
   under a parent collection, the parent's first word labels it and you can filter by it (e.g. *F – Research / To
   review* and *T – Theology / To review*).
 - **Reading tags** – the tags Read offers (`to-read` unless you name others).
-- **Library link for full text** – your library's proxy address with `%u` where the article's address goes.
+- **Libraries for full text** – one per line, `Name | address`, with `%u` where the article's address goes (EZproxy and
+  the like, e.g. `Lund University | https://ludwig.lub.lu.se/login?qurl=%u`) or `%d` for its DOI (e.g.
+  `Region Skåne (LibKey) | https://libkey.io/%d`: LibKey asks for your library once, then shows whether it has the article).
 - **Sources** and a **feed proxy** – above.
 
 ## With other tools
